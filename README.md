@@ -1,1 +1,1 @@
-<img src="./ptarmigan-title-v6.gif" width="100%" alt="Ptarmigan" />
+<img src="./ptarmigan-title-v7.gif" width="100%" alt="Ptarmigan" />
