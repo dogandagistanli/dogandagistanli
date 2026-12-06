@@ -25,63 +25,33 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
+      - name: Prepare image libraries when needed
+        if: ${{ inputs.mode != 'v5' && inputs.mode != 'v7' }}
+        run: |
+          if [ ! -f habitat-dawn-v2.gif ] || [ ! -f habitat-dusk-v2.gif ] || [ ! -f habitat-night-v2.gif ]; then
+            python3 -m venv /tmp/ptarmigan-venv
+            /tmp/ptarmigan-venv/bin/pip install 'Pillow>=11.2,<13' 'numpy>=2,<3'
+          fi
       - name: Choose habitat
         env:
           HABITAT_MODE: ${{ inputs.mode || 'scheduled' }}
         run: |
-          python3 - <<'PYTHON'
+          PYTHON=python3
+          if [ -x /tmp/ptarmigan-venv/bin/python ]; then PYTHON=/tmp/ptarmigan-venv/bin/python; fi
+          "$PYTHON" - <<'PYTHON'
           from pathlib import Path
-          import os, datetime, sys
+          from datetime import datetime
           from zoneinfo import ZoneInfo
+          import os
 
-          BASE = Path('ptarmigan-flight-v5.gif')
-          VARIANTS = {'dawn':'habitat-dawn.gif', 'day': BASE.name, 'dusk':'habitat-dusk.gif', 'night':'habitat-night.gif'}
-          MARKER = '<!-- habitat:auto -->'
-
-          def grade(r,g,b,scene):
-              lum = .2126*r + .7152*g + .0722*b
-              t = lum/255
-              if scene=='dawn':
-                  vals = (r*.98+20*t, g*.91+5*t, b*.96+12*(1-t))
-              elif scene=='dusk':
-                  vals = (r*.94+32*t, g*.78+8*t, b*.72+15*(1-t))
-              elif scene=='night':
-                  vals = (r*.42+7, g*.55+12, b*.78+19)
-              else:
-                  vals = (r,g,b)
-              return bytes(max(0,min(255,round(v))) for v in vals)
-
-          def recolor(source, scene):
-              # Rewrite GIF colour tables only: no frame pixels, delay, disposal or motion changed.
-              data = bytearray(source)
-              if data[:6] not in (b'GIF87a', b'GIF89a'):
-                  raise ValueError('Not a GIF')
-              def table(pos, packed):
-                  size = 3*(2**((packed&7)+1))
-                  for k in range(pos,pos+size,3):
-                      data[k:k+3]=grade(*data[k:k+3],scene)
-                  return pos+size
-              def blocks(pos):
-                  while data[pos]:
-                      pos += 1 + data[pos]
-                  return pos+1
-              pos=13
-              if data[10]&128: pos=table(pos,data[10])
-              while pos<len(data):
-                  code=data[pos]; pos+=1
-                  if code==0x3b: return bytes(data)
-                  if code==0x21: pos=blocks(pos+1)
-                  elif code==0x2c:
-                      flags=data[pos+8]; pos+=9
-                      if flags&128: pos=table(pos,flags)
-                      pos=blocks(pos+1)
-                  else: raise ValueError(f'Unexpected GIF block {code:#x}')
-              raise ValueError('Missing GIF trailer')
+          BASE=Path('ptarmigan-flight-v5.gif')
+          VARIANTS={'dawn':'habitat-dawn-v2.gif','day':BASE.name,'dusk':'habitat-dusk-v2.gif','night':'habitat-night-v2.gif'}
+          MARKER='<!-- habitat:auto -->'
 
           def scene_for(hour):
               if 6<=hour<9: return 'dawn'
@@ -89,34 +59,97 @@ jobs:
               if 17<=hour<20: return 'dusk'
               return 'night'
 
-          def run(mode, hour=None):
+          # Horizon traced against the original V5 landscape; soft transition avoids a hard edge.
+          RIDGE=[(0,45),(38,41),(62,46),(85,45),(125,39),(145,43),(179,51),(200,50),(228,45),(253,37),(299,32),(343,24),(386,17),(406,13),(421,13),(440,16),(464,22),(490,31),(510,36),(535,44),(553,48),(575,55),(598,62),(620,61),(642,55),(666,49),(688,42),(710,38),(735,36),(755,38),(776,34),(797,30),(814,25),(827,28)]
+
+          def prepare(size,scene):
+              import numpy as np
+              w,h=size
+              if size!=(828,220): raise ValueError(f'Unexpected V5 size: {size}')
+              yy,xx=np.mgrid[:h,:w].astype(np.float32)
+              ridge=np.interp(np.arange(w),*[list(v) for v in zip(*RIDGE)]).astype(np.float32)[None,:]
+              sky=np.clip((ridge-yy-2)/8,0,1)[...,None]
+              height=np.clip(yy/np.maximum(ridge,1),0,1)[...,None]
+              left=np.exp(-((xx-105)/240)**2)[...,None]
+              right=np.exp(-((xx-720)/270)**2)[...,None]
+              if scene=='night': sky_base=np.array([13,24,43],np.float32)+height*np.array([23,27,29],np.float32)
+              elif scene=='dawn': sky_base=np.array([111,144,184],np.float32)+height*np.array([100,44,20],np.float32)+left*np.array([18,11,-3],np.float32)
+              else: sky_base=np.array([78,103,149],np.float32)+height*np.array([117,54,14],np.float32)+right*np.array([29,17,5],np.float32)
+              return sky,sky_base,left,right
+
+          def grade(im,scene,fields):
+              import numpy as np
+              from PIL import Image, ImageDraw
+              sky,sky_base,left,right=fields
+              rgb=np.asarray(im.convert('RGB'),dtype=np.float32)
+              lum=(rgb[...,0]*.2126+rgb[...,1]*.7152+rgb[...,2]*.0722)[...,None]
+              t=lum/255
+              if scene=='night':
+                  l=10+195*t**1.55
+                  ground=l+(rgb-lum)*.68+np.array([-3,1,8],np.float32)+t*np.array([2,2,5],np.float32)
+                  clouds=sky_base+(lum-157)*.23+(rgb-lum)*.08
+              elif scene=='dawn':
+                  ground=lum+(rgb-lum)*1.14+np.array([5,1,5],np.float32)+left*np.array([13,5,-3],np.float32)*t
+                  clouds=sky_base+(lum-157)*.58+(rgb-lum)*.24
+              else:
+                  ground=lum*.88+(rgb-lum)*1.23+np.array([8,1,-3],np.float32)+right*np.array([28,12,-4],np.float32)*t
+                  clouds=sky_base+(lum-157)*.60+(rgb-lum)*.24
+              out=Image.fromarray(np.clip(ground*(1-sky)+clouds*sky,0,255).astype(np.uint8),'RGB')
+              if scene=='night':
+                  d=ImageDraw.Draw(out)
+                  stars=[(14,12),(48,24),(79,8),(114,19),(151,10),(178,29),(216,15),(247,8),(280,19),(325,9),(463,8),(503,15),(546,22),(573,9),(604,31),(640,13),(679,6),(704,25),(752,9),(804,12)]
+                  for i,(x,y) in enumerate(stars):
+                      if sky[y,x,0]>.98: d.point((x,y),fill=(141,153,170) if i%3 else (197,205,216))
+                  cx,cy=730,15
+                  for y in range(cy-8,cy+9):
+                      for x in range(cx-8,cx+9):
+                          if (x-cx)**2+(y-cy)**2<=49 and (x-cx-3)**2+(y-cy+2)**2>40 and sky[y,x,0]>.99: d.point((x,y),fill=(224,225,212))
+              return out
+
+          def generate(source,dest,scene):
+              from PIL import Image
+              with Image.open(source) as im:
+                  fields=prepare(im.size,scene)
+                  sample=Image.new('RGB',(im.width,im.height*5))
+                  for i,idx in enumerate([0,100,190,290,390]):
+                      im.seek(min(idx,im.n_frames-1)); sample.paste(grade(im,scene,fields),(0,i*im.height))
+                  pal=sample.quantize(colors=256,method=Image.Quantize.MEDIANCUT,dither=Image.Dither.NONE)
+                  frames=[]; delays=[]
+                  for i in range(im.n_frames):
+                      im.seek(i); delays.append(im.info.get('duration',50))
+                      frames.append(grade(im,scene,fields).quantize(palette=pal,dither=Image.Dither.NONE))
+                  loop=im.info.get('loop',0)
+                  frames[0].save(dest,save_all=True,append_images=frames[1:],duration=delays,loop=loop,optimize=True,disposal=1)
+              with Image.open(dest) as result:
+                  duration=0
+                  for i in range(result.n_frames):
+                      result.seek(i); duration+=result.info.get('duration',0)
+                  if duration!=sum(delays) or result.info.get('loop')!=loop or result.size!=frames[0].size: raise RuntimeError(f'Playback check failed: {dest}')
+                  print(dest,result.n_frames,duration,'ms',flush=True)
+
+          def run(mode,hour=None):
               readme=Path('README.md')
               old=readme.read_text(encoding='utf-8') if readme.exists() else ''
-              if mode=='scheduled' and MARKER not in old:
-                  print('Automatic mode is off; leaving README unchanged.'); return
+              if mode=='scheduled' and MARKER not in old: print('Automatic mode is off.'); return
               if mode in ('automatic','scheduled'):
-                  source=BASE.read_bytes()
                   for scene,path in VARIANTS.items():
-                      if scene=='day': continue
-                      p=Path(path)
-                      if not p.exists(): p.write_bytes(recolor(source,scene))
-                  selected=VARIANTS[scene_for(datetime.datetime.now(ZoneInfo('Europe/Istanbul')).hour if hour is None else hour)]
+                      if scene!='day' and not Path(path).is_file(): generate(BASE,Path(path),scene)
+                  selected=VARIANTS[scene_for(datetime.now(ZoneInfo('Europe/Istanbul')).hour if hour is None else hour)]
                   content=f'{MARKER}\n<img src="./{selected}" width="100%" alt="Ptarmigan" />\n'
               elif mode in ('v5','v7'):
                   selected=BASE.name if mode=='v5' else 'ptarmigan-title-v7.gif'
                   content=f'<img src="./{selected}" width="100%" alt="Ptarmigan" />\n'
-              else: raise ValueError('Unknown mode')
+              else: raise ValueError(f'Unknown mode {mode}')
               if not Path(selected).is_file(): raise FileNotFoundError(selected)
               if old!=content: readme.write_text(content,encoding='utf-8')
               print('Selected:',selected)
 
-          if __name__=='__main__':
-              run(os.environ.get('HABITAT_MODE','scheduled'))
+          if __name__=='__main__': run(os.environ.get('HABITAT_MODE','scheduled'))
           PYTHON
       - name: Publish only if changed
         run: |
           git add -- README.md
-          for image in habitat-dawn.gif habitat-dusk.gif habitat-night.gif; do
+          for image in habitat-dawn-v2.gif habitat-dusk-v2.gif habitat-night-v2.gif; do
             if [ -f "$image" ]; then git add -- "$image"; fi
           done
           if git diff --cached --quiet; then
