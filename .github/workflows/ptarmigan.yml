@@ -1,0 +1,129 @@
+name: Ptarmigan habitat
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Profile appearance
+        type: choice
+        required: true
+        default: automatic
+        options:
+          - automatic
+          - v5
+          - v7
+  schedule:
+    - cron: '7 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ptarmigan-habitat
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Choose habitat
+        env:
+          HABITAT_MODE: ${{ inputs.mode || 'scheduled' }}
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import os, datetime, sys
+          from zoneinfo import ZoneInfo
+
+          BASE = Path('ptarmigan-flight-v5.gif')
+          VARIANTS = {'dawn':'habitat-dawn.gif', 'day': BASE.name, 'dusk':'habitat-dusk.gif', 'night':'habitat-night.gif'}
+          MARKER = '<!-- habitat:auto -->'
+
+          def grade(r,g,b,scene):
+              lum = .2126*r + .7152*g + .0722*b
+              t = lum/255
+              if scene=='dawn':
+                  vals = (r*.98+20*t, g*.91+5*t, b*.96+12*(1-t))
+              elif scene=='dusk':
+                  vals = (r*.94+32*t, g*.78+8*t, b*.72+15*(1-t))
+              elif scene=='night':
+                  vals = (r*.42+7, g*.55+12, b*.78+19)
+              else:
+                  vals = (r,g,b)
+              return bytes(max(0,min(255,round(v))) for v in vals)
+
+          def recolor(source, scene):
+              # Rewrite GIF colour tables only: no frame pixels, delay, disposal or motion changed.
+              data = bytearray(source)
+              if data[:6] not in (b'GIF87a', b'GIF89a'):
+                  raise ValueError('Not a GIF')
+              def table(pos, packed):
+                  size = 3*(2**((packed&7)+1))
+                  for k in range(pos,pos+size,3):
+                      data[k:k+3]=grade(*data[k:k+3],scene)
+                  return pos+size
+              def blocks(pos):
+                  while data[pos]:
+                      pos += 1 + data[pos]
+                  return pos+1
+              pos=13
+              if data[10]&128: pos=table(pos,data[10])
+              while pos<len(data):
+                  code=data[pos]; pos+=1
+                  if code==0x3b: return bytes(data)
+                  if code==0x21: pos=blocks(pos+1)
+                  elif code==0x2c:
+                      flags=data[pos+8]; pos+=9
+                      if flags&128: pos=table(pos,flags)
+                      pos=blocks(pos+1)
+                  else: raise ValueError(f'Unexpected GIF block {code:#x}')
+              raise ValueError('Missing GIF trailer')
+
+          def scene_for(hour):
+              if 6<=hour<9: return 'dawn'
+              if 9<=hour<17: return 'day'
+              if 17<=hour<20: return 'dusk'
+              return 'night'
+
+          def run(mode, hour=None):
+              readme=Path('README.md')
+              old=readme.read_text(encoding='utf-8') if readme.exists() else ''
+              if mode=='scheduled' and MARKER not in old:
+                  print('Automatic mode is off; leaving README unchanged.'); return
+              if mode in ('automatic','scheduled'):
+                  source=BASE.read_bytes()
+                  for scene,path in VARIANTS.items():
+                      if scene=='day': continue
+                      p=Path(path)
+                      if not p.exists(): p.write_bytes(recolor(source,scene))
+                  selected=VARIANTS[scene_for(datetime.datetime.now(ZoneInfo('Europe/Istanbul')).hour if hour is None else hour)]
+                  content=f'{MARKER}\n<img src="./{selected}" width="100%" alt="Ptarmigan" />\n'
+              elif mode in ('v5','v7'):
+                  selected=BASE.name if mode=='v5' else 'ptarmigan-title-v7.gif'
+                  content=f'<img src="./{selected}" width="100%" alt="Ptarmigan" />\n'
+              else: raise ValueError('Unknown mode')
+              if not Path(selected).is_file(): raise FileNotFoundError(selected)
+              if old!=content: readme.write_text(content,encoding='utf-8')
+              print('Selected:',selected)
+
+          if __name__=='__main__':
+              run(os.environ.get('HABITAT_MODE','scheduled'))
+          PYTHON
+      - name: Publish only if changed
+        run: |
+          git add -- README.md
+          for image in habitat-dawn.gif habitat-dusk.gif habitat-night.gif; do
+            if [ -f "$image" ]; then git add -- "$image"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update ptarmigan habitat'
+          git push
