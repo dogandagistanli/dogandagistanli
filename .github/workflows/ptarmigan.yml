@@ -53,11 +53,32 @@ jobs:
           VARIANTS={'dawn':'habitat-dawn-v2-clean.gif','day':BASE.name,'dusk':'habitat-dusk-v2-clean.gif','night':'habitat-night-v2-clean.gif'}
           MARKER='<!-- habitat:auto -->'
 
-          def scene_for(hour):
-              if 6<=hour<9: return 'dawn'
-              if 9<=hour<17: return 'day'
-              if 17<=hour<20: return 'dusk'
-              return 'night'
+          def scene_for(moment):
+              # Ankara city centre; NOAA fractional-year solar-position approximation.
+              from math import pi, sin, cos, asin, radians, degrees
+              from calendar import isleap
+              if moment.tzinfo is None or moment.utcoffset() is None:
+                  raise ValueError('A timezone-aware datetime is required')
+              moment = moment.astimezone(ZoneInfo('Europe/Istanbul'))
+              latitude, longitude = radians(39.9334), 32.8597
+              minutes = moment.hour * 60 + moment.minute + moment.second / 60
+              year_days = 366 if isleap(moment.year) else 365
+              gamma = 2 * pi / year_days * (moment.timetuple().tm_yday - 1 + (minutes / 60 - 12) / 24)
+              eqtime = 229.18 * (0.000075 + 0.001868*cos(gamma) - 0.032077*sin(gamma)
+                                 - 0.014615*cos(2*gamma) - 0.040849*sin(2*gamma))
+              decl = (0.006918 - 0.399912*cos(gamma) + 0.070257*sin(gamma)
+                      - 0.006758*cos(2*gamma) + 0.000907*sin(2*gamma)
+                      - 0.002697*cos(3*gamma) + 0.00148*sin(3*gamma))
+              utc_offset = moment.utcoffset().total_seconds() / 60
+              solar_minutes = (minutes + eqtime + 4 * longitude - utc_offset) % 1440
+              hour_angle = radians(solar_minutes / 4 - 180)
+              sine_elevation = sin(latitude)*sin(decl) + cos(latitude)*cos(decl)*cos(hour_angle)
+              elevation = degrees(asin(max(-1, min(1, sine_elevation))))
+              # Civil twilight (-6 degrees) to low-angle sunlight (+6 degrees).
+              # Keep dawn/dusk artwork visible around sunrise and sunset.
+              if elevation < -6: return 'night'
+              if elevation >= 6: return 'day'
+              return 'dawn' if hour_angle < 0 else 'dusk'
 
           # Horizon traced against the original V5 landscape; soft transition avoids a hard edge.
           RIDGE=[(0,45),(38,41),(62,46),(85,45),(125,39),(145,43),(179,51),(200,50),(228,45),(253,37),(299,32),(343,24),(386,17),(406,13),(421,13),(440,16),(464,22),(490,31),(510,36),(535,44),(553,48),(575,55),(598,62),(620,61),(642,55),(666,49),(688,42),(710,38),(735,36),(755,38),(776,34),(797,30),(814,25),(827,28)]
@@ -127,14 +148,14 @@ jobs:
                   if duration!=sum(delays) or result.info.get('loop')!=loop or result.size!=frames[0].size: raise RuntimeError(f'Playback check failed: {dest}')
                   print(dest,result.n_frames,duration,'ms',flush=True)
 
-          def run(mode,hour=None):
+          def run(mode,moment=None):
               readme=Path('README.md')
               old=readme.read_text(encoding='utf-8') if readme.exists() else ''
               if mode=='scheduled' and MARKER not in old: print('Automatic mode is off.'); return
               if mode in ('automatic','scheduled'):
                   for scene,path in VARIANTS.items():
                       if scene!='day' and not Path(path).is_file(): generate(BASE,Path(path),scene)
-                  selected=VARIANTS[scene_for(datetime.now(ZoneInfo('Europe/Istanbul')).hour if hour is None else hour)]
+                  selected=VARIANTS[scene_for(datetime.now(ZoneInfo('Europe/Istanbul')) if moment is None else moment)]
                   content=f'{MARKER}\n<img src="./{selected}" width="100%" alt="Ptarmigan" />\n'
               elif mode in ('v5','v7'):
                   selected=BASE.name if mode=='v5' else 'ptarmigan-title-v7.gif'
