@@ -33,7 +33,7 @@ jobs:
       - name: Prepare image libraries when needed
         if: ${{ inputs.mode != 'v5' && inputs.mode != 'v7' }}
         run: |
-          if [ ! -f habitat-dawn-v2.gif ] || [ ! -f habitat-dusk-v2.gif ] || [ ! -f habitat-night-v2.gif ]; then
+          if [ ! -f habitat-dawn-v2-clean.gif ] || [ ! -f habitat-dusk-v2-clean.gif ] || [ ! -f habitat-night-v2-clean.gif ]; then
             python3 -m venv /tmp/ptarmigan-venv
             /tmp/ptarmigan-venv/bin/pip install 'Pillow>=11.2,<13' 'numpy>=2,<3'
           fi
@@ -49,8 +49,8 @@ jobs:
           from zoneinfo import ZoneInfo
           import os
 
-          BASE=Path('ptarmigan-flight-v5.gif')
-          VARIANTS={'dawn':'habitat-dawn-v2.gif','day':BASE.name,'dusk':'habitat-dusk-v2.gif','night':'habitat-night-v2.gif'}
+          BASE=Path('ptarmigan-flight-v5-clean.gif')
+          VARIANTS={'dawn':'habitat-dawn-v2-clean.gif','day':BASE.name,'dusk':'habitat-dusk-v2-clean.gif','night':'habitat-night-v2-clean.gif'}
           MARKER='<!-- habitat:auto -->'
 
           def scene_for(hour):
@@ -164,8 +164,8 @@ jobs:
           readme = Path('README.md').read_text(encoding='utf-8')
           if '<!-- habitat:auto -->' not in readme:
               print('Automatic mode is off.'); raise SystemExit(0)
-          sources = {'ptarmigan-flight-v5.gif':'day', 'habitat-dawn-v2.gif':'dawn',
-                     'habitat-dusk-v2.gif':'dusk', 'habitat-night-v2.gif':'night'}
+          sources = {'ptarmigan-flight-v5-clean.gif':'day', 'habitat-dawn-v2-clean.gif':'dawn',
+                     'habitat-dusk-v2-clean.gif':'dusk', 'habitat-night-v2-clean.gif':'night'}
           match = re.search(r'src="\./([^"/]+)"', readme)
           if not match or match[1] not in sources:
               raise SystemExit('Unexpected habitat source')
@@ -194,7 +194,7 @@ jobs:
           print(f'Public non-merge commits in the last seven calendar days: {count}; snowfall level: {level}')
           if level == 0: raise SystemExit(0)
           source = match[1]
-          dest = f'habitat-{sources[source]}-snow{level}-v3.gif'
+          dest = f'habitat-{sources[source]}-snow{level}-v3-clean.gif'
           with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as f:
               print(f'source={source}\ndest={dest}\nlevel={level}',file=f)
           PYTHON
@@ -262,7 +262,7 @@ jobs:
       - name: Publish only if changed
         run: |
           git add -- README.md
-          for image in habitat-dawn-v2.gif habitat-dusk-v2.gif habitat-night-v2.gif habitat-*-snow*-v3.gif; do
+          for image in habitat-dawn-v2-clean.gif habitat-dusk-v2-clean.gif habitat-night-v2-clean.gif habitat-*-snow*-v3-clean.gif; do
             if [ -f "$image" ]; then git add -- "$image"; fi
           done
           if git diff --cached --quiet; then
