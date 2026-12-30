@@ -1,2 +1,2 @@
 <!-- habitat:auto -->
-<img src="./ptarmigan-flight-v5-clean.gif" width="100%" alt="Ptarmigan" />
+<img src="./habitat-night-v2-clean.gif" width="100%" alt="Ptarmigan" />
